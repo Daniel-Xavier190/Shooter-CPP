@@ -2,6 +2,7 @@
 #include <iostream>
 #include <vector>
 #include <cmath>
+#include <cstdlib>
 
 const int LARGURA = 640;
 const int ALTURA = 480;
@@ -20,15 +21,110 @@ struct Projetil {
 struct Inimigo {
     SDL_Rect corpo;
     bool vivo;
+    float velX, velY;
+    int vida;
+};
+
+struct Plataforma {
+    float x, y, velX;
+    int w, h;
+    SDL_Rect rect() const { return {(int)x, (int)y, w, h}; }
 };
 
 std::vector<Inimigo> inimigos;
 std::vector<SDL_Rect> blocos;
 std::vector<Projetil> tiros;
+std::vector<Plataforma> plataformas;
+
+bool rodando = true;
+bool derrotado = false;
+
+void desenhar_grade(SDL_Renderer* renderer) {
+    SDL_SetRenderDrawColor(renderer, 50, 50, 50, 100);
+    for (int x = 0; x < LARGURA; x += 50)
+        SDL_RenderDrawLine(renderer, x, 0, x, ALTURA);
+    for (int y = 0; y < ALTURA; y += 50)
+        SDL_RenderDrawLine(renderer, 0, y, LARGURA, y);
+}
 
 void carregar_inimigos() {
-    inimigos.push_back({{450, ALTURA - 82, 32, 32}, true});
-    inimigos.push_back({{150, ALTURA - 82, 32, 32}, true});
+    if (inimigos.size() < 5) {
+        Inimigo e;
+        e.corpo.x = rand() % (LARGURA - 30);
+        e.corpo.y = rand() % 200;
+        e.corpo.w = 30;
+        e.corpo.h = 30;
+        e.velX = (rand() % 2 == 0) ? 1.5f : -1.5f;
+        e.velY = 0;
+        e.vivo = true;
+        e.vida = 2;
+        inimigos.push_back(e);
+    }
+}
+
+void atualizar_inimigos(SDL_Rect& player) {
+    for (size_t i = 0; i < inimigos.size();) {
+        if (!inimigos[i].vivo) {
+            inimigos.erase(inimigos.begin() + i);
+            continue;
+        }
+
+        // Movimento dos inimigos em direção ao player
+        float dx = player.x - inimigos[i].corpo.x;
+        float dy = player.y - inimigos[i].corpo.y;
+        float dist = sqrt(dx * dx + dy * dy);
+
+        // Se o inimigo estiver perto o suficiente, ele começa a perseguir o player
+        if (dist < 800.0f) { // <-- raio de detecção (pode ajustar)
+            float velocidade = 1.75f; // <-- velocidade do inimigo
+            if (dist > 0.0f) {
+                inimigos[i].corpo.x += (int)(dx / dist * velocidade);
+                inimigos[i].corpo.y += (int)(dy / dist * velocidade);
+            }
+        } else {
+            // Caso esteja longe, ele apenas patrulha ou se move lentamente para baixo
+            inimigos[i].corpo.y += (int)inimigos[i].velY;
+        }
+
+        // Remove inimigos fora da tela
+        if (inimigos[i].corpo.y > ALTURA)
+            inimigos.erase(inimigos.begin() + i);
+        else
+            ++i;
+    }
+
+    // Colisão com player
+    for (auto& e : inimigos) {
+        if (SDL_HasIntersection(&player, &e.corpo)) {
+            derrotado = true;
+        }
+    }
+
+    // Colisão com tiros
+    for (size_t i = 0; i < inimigos.size();) {
+        bool morto = false;
+        for (size_t j = 0; j < tiros.size(); ++j) {
+            SDL_Rect tiroR = {(int)tiros[j].x, (int)tiros[j].y, 8, 8};
+            if (SDL_HasIntersection(&tiroR, &inimigos[i].corpo)) {
+                inimigos[i].vida--;
+                tiros.erase(tiros.begin() + j);
+                if (inimigos[i].vida <= 0)
+                    morto = true;
+                break;
+            }
+        }
+        if (morto)
+            inimigos.erase(inimigos.begin() + i);
+        else
+            ++i;
+    }
+}
+void atualizar_plataformas() {
+    for (auto& p : plataformas) {
+        p.x += p.velX;
+        if (p.x < 100 || p.x + p.w > LARGURA - 100)
+            p.velX *= -1;
+    }
 }
 
 void checarColisao(SDL_Rect& player, float& velX, float& velY, bool& noChao, const std::vector<SDL_Rect>& blocos) {
@@ -59,12 +155,19 @@ void checarColisao(SDL_Rect& player, float& velX, float& velY, bool& noChao, con
     }
 }
 
+void desenhar_plataforma(SDL_Renderer* renderer) {
+    SDL_SetRenderDrawColor(renderer, 80, 150, 255, 255);
+    for (auto& p : plataformas){
+        SDL_Rect r = p.rect();
+        SDL_RenderFillRect(renderer, &r);
+        }
+}
+
 void desenhar_inimigo(SDL_Renderer* renderer) {
-    SDL_SetRenderDrawColor(renderer, 200, 0, 0, 255);
-    for (auto& i : inimigos) {
+    SDL_SetRenderDrawColor(renderer, 255, 0, 0, 255);
+    for (auto& i : inimigos)
         if (i.vivo)
             SDL_RenderFillRect(renderer, &i.corpo);
-    }
 }
 
 void atualizar_projetil() {
@@ -75,22 +178,15 @@ void atualizar_projetil() {
         SDL_Rect r = {(int)tiros[i].x, (int)tiros[i].y, (int)tiros[i].raio * 2, (int)tiros[i].raio * 2};
         bool remover = false;
 
-        // Colisão com blocos
-        for (auto& b : blocos) {
-            if (SDL_HasIntersection(&r, &b)) {
+        for (auto& b : blocos)
+            if (SDL_HasIntersection(&r, &b))
                 remover = true;
-                break;
-            }
-        }
 
-        // Colisão com inimigos
-        for (auto& inimigo : inimigos) {
+        for (auto& inimigo : inimigos)
             if (inimigo.vivo && SDL_HasIntersection(&r, &inimigo.corpo)) {
                 inimigo.vivo = false;
                 remover = true;
-                break;
             }
-        }
 
         if (remover || tiros[i].x < 0 || tiros[i].x > LARGURA || tiros[i].y < 0 || tiros[i].y > ALTURA)
             tiros.erase(tiros.begin() + i);
@@ -108,50 +204,41 @@ void desenhar_projetil(SDL_Renderer* renderer) {
 }
 
 void carregar_cenario() {
-    blocos.push_back({0, ALTURA - 50, LARGURA, 50});
+    blocos.push_back({0, ALTURA - 90, LARGURA, 50});
     blocos.push_back({200, ALTURA - 150, 100, 20});
-    blocos.push_back({400, ALTURA - 50, 120, 20});
+
+    Plataforma p, q;
+    p.x = 100;
+    p.y = ALTURA - 200;
+    p.w = 100;
+    p.h = 20;
+    p.velX = 2;
+    plataformas.push_back(p);
+    
+    p.x = 100;
+    p.y = ALTURA - 250;
+    p.w = 80;
+    p.h = 20;
+    p.velX = 1;
+    plataformas.push_back(p);
 }
 
 int main(int argc, char* argv[]) {
-    if (SDL_Init(SDL_INIT_VIDEO) < 0) {
-        std::cerr << "Erro ao inicializar SDL: " << SDL_GetError() << std::endl;
-        return 1;
-    }
-
-    SDL_Window* window = SDL_CreateWindow(
-        "SHooterKnight",
-        SDL_WINDOWPOS_CENTERED,
-        SDL_WINDOWPOS_CENTERED,
-        640, 480,
-        SDL_WINDOW_SHOWN
-    );
-
-    if (!window) {
-        std::cerr << "Erro ao criar janela: " << SDL_GetError() << std::endl;
-        SDL_Quit();
-        return 1;
-    }
-
+    SDL_Init(SDL_INIT_VIDEO);
+    SDL_Window* window = SDL_CreateWindow("ShooterKnight",
+                                          SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                          LARGURA, ALTURA, SDL_WINDOW_SHOWN);
     SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
-    if (!renderer) {
-        std::cerr << "Erro ao criar renderizador: " << SDL_GetError() << std::endl;
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
-    }
 
-    bool rodando = true;
-    SDL_Event evento;
     SDL_Rect player = {300, 380, 32, 32};
-    float velX = 0.0f;
-    float velY = 0.0f;
+    float velX = 0.0f, velY = 0.0f;
     bool noChao = true;
 
     carregar_cenario();
-    carregar_inimigos();
+    Uint32 ultimoSpawn = 0;
 
     while (rodando) {
+        SDL_Event evento;
         while (SDL_PollEvent(&evento)) {
             if (evento.type == SDL_QUIT)
                 rodando = false;
@@ -163,7 +250,8 @@ int main(int argc, char* argv[]) {
                 float dx = mouseX - (player.x + player.w / 2);
                 float dy = mouseY - (player.y + player.h / 2);
                 float dist = sqrt(dx * dx + dy * dy);
-                if (dist == 0) dist = 1;
+                if (dist == 0)
+                    dist = 1;
 
                 float velTiro = 10.0f;
                 Projetil p;
@@ -176,15 +264,20 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        SDL_PumpEvents();
-        const Uint8* teclas = SDL_GetKeyboardState(NULL);
+        if (derrotado) {
+            std::cout << "Você foi derrotado!" << std::endl;
+            SDL_Delay(1000);
+            rodando = false;
+        }
 
-        if (teclas[SDL_SCANCODE_RIGHT]) velX += ACEL;
-        if (teclas[SDL_SCANCODE_LEFT]) velX -= ACEL;
+        const Uint8* teclas = SDL_GetKeyboardState(NULL);
+        if (teclas[SDL_SCANCODE_RIGHT])
+            velX += ACEL;
+        if (teclas[SDL_SCANCODE_LEFT])
+            velX -= ACEL;
 
         if (velX > VELOCIDADE_MAX) velX = VELOCIDADE_MAX;
         if (velX < -VELOCIDADE_MAX) velX = -VELOCIDADE_MAX;
-
         velX *= ATRITO;
 
         if (teclas[SDL_SCANCODE_UP] && noChao) {
@@ -195,21 +288,34 @@ int main(int argc, char* argv[]) {
         velY += GRAVIDADE;
         checarColisao(player, velX, velY, noChao, blocos);
         atualizar_projetil();
+        atualizar_plataformas();
+
+        blocos.resize(2);
+        for (auto& p : plataformas)
+            blocos.push_back(p.rect());
+
+        atualizar_inimigos(player);
+
+        Uint32 tempoAtual = SDL_GetTicks();
+        if (tempoAtual - ultimoSpawn > 2000) {
+            carregar_inimigos();
+            ultimoSpawn = tempoAtual;
+        }
 
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         SDL_RenderClear(renderer);
 
         SDL_SetRenderDrawColor(renderer, 80, 80, 80, 255);
-        for (auto& bloco : blocos)
-            SDL_RenderFillRect(renderer, &bloco);
+        for (auto& b : blocos) SDL_RenderFillRect(renderer, &b);
 
-        SDL_SetRenderDrawColor(renderer, 255, 150, 0, 255);
-        SDL_RenderFillRect(renderer, &player);
-
+        desenhar_plataforma(renderer);
         desenhar_projetil(renderer);
         desenhar_inimigo(renderer);
+        desenhar_grade(renderer);
 
-        // Linha de mira
+        SDL_SetRenderDrawColor(renderer, 0, 150, 255, 255);
+        SDL_RenderFillRect(renderer, &player);
+
         int mouseX, mouseY;
         SDL_GetMouseState(&mouseX, &mouseY);
         SDL_SetRenderDrawColor(renderer, 255, 255, 255, 100);
